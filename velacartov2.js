@@ -1740,8 +1740,45 @@ window.VelaCarto = {
 
     let refreshing = false;
 
+    /* ===================== NETTOYAGE DE LA TRACE ===================== */
+    // Filet de sécurité : retire les points aberrants avant de tracer
+    // (trames GPS corrompues, date fausse…), même s'ils sont dans les CSV.
+    const MIN_VALID_MS   = Date.UTC(2020, 0, 1);  // date antérieure → aberrante
+    const MAX_SPEED_KN   = 30;                     // plus rapide qu'un voilier ne peut aller
+    const MIN_SPIKE_NM   = 2;                      // en dessous : bruit GPS, on garde
+
+    function speedKn(a, b) {
+      const h = Math.abs(b.timestampMs - a.timestampMs) / 3600000;
+      const d = haversine_nm_js(a.lat, a.lon, b.lat, b.lon);
+      return { d, kn: h > 0 ? d / h : (d > 0 ? Infinity : 0) };
+    }
+
+    function cleanTrack(points) {
+      const maxFuture = Date.now() + 86400000;     // plus d'1 jour dans le futur → aberrante
+      // 1) dates impossibles
+      let pts = points.filter(p => p.timestampMs >= MIN_VALID_MS && p.timestampMs <= maxFuture);
+      // 2) "pics" : point isolé très loin de ses deux voisins (aller ET retour
+      //    impossibles en vitesse). Un vrai trajet après une coupure GPS n'est
+      //    pas touché : il ne fait qu'un seul saut, pas un aller-retour.
+      const out = [];
+      for (let i = 0; i < pts.length; i++) {
+        const prev = out.length ? out[out.length - 1] : null;
+        const next = pts[i + 1] || null;
+        if (prev && next) {
+          const a = speedKn(prev, pts[i]), b = speedKn(pts[i], next);
+          if (a.kn > MAX_SPEED_KN && b.kn > MAX_SPEED_KN
+              && a.d > MIN_SPIKE_NM && b.d > MIN_SPIKE_NM) continue;
+        }
+        out.push(pts[i]);
+      }
+      const removed = points.length - out.length;
+      if (removed) console.warn(`Trace : ${removed} point(s) aberrant(s) retiré(s).`);
+      return out;
+    }
+
     // Affiche un nouveau jeu de points (trace, science, bateau, panneau nav)
     function applyPoints(res) {
+        res = { livePoints: cleanTrack(res.livePoints) };
         // Garder la position du curseur si l'utilisateur remonte le temps
         const wasAtEnd = !hourlyPts.length || sliderIdx >= hourlyPts.length - 1;
         const prevMs   = hourlyPts.length ? hourlyPts[sliderIdx].timestampMs : null;
